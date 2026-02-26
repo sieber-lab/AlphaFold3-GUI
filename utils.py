@@ -20,16 +20,30 @@ class JSONGenerator:
         _filter_empty(data):
             Recursively filters out empty values from the provided data.
     """
-    def __init__(self, name, model_seeds, sequences, bonded_atom_pairs=None, user_ccd=None, dialect="alphafold3", version=1):
+    def __init__(
+        self,
+        name,
+        model_seeds,
+        sequences,
+        bonded_atom_pairs=None,
+        user_ccd=None,
+        dialect="alphafold3",
+        version=4,
+        user_ccd_path=None,
+    ):
         self.name = name
         self.model_seeds = model_seeds
         self.sequences = sequences
         self.bonded_atom_pairs = bonded_atom_pairs
         self.user_ccd = user_ccd
+        self.user_ccd_path = user_ccd_path
         self.dialect = dialect
         self.version = version
     
     def generate_json(self):
+        if self.user_ccd and self.user_ccd_path:
+            raise ValueError("Only one of userCCD or userCCDPath may be set.")
+
         bonded_atom_pairs = [pair for pair in (self.bonded_atom_pairs or []) if pair]
         json_content = {
             "name": self.name,
@@ -43,14 +57,32 @@ class JSONGenerator:
             json_content["bondedAtomPairs"] = bonded_atom_pairs
         if self.user_ccd:
             json_content["userCCD"] = self.user_ccd
+        if self.user_ccd_path:
+            json_content["userCCDPath"] = self.user_ccd_path
 
         return json_content
 
     def _filter_empty(self, data):
         if isinstance(data, dict):
-            return {k: self._filter_empty(v) for k, v in data.items() if v not in [None, "", [], {}]}
+            filtered = {}
+            for key, value in data.items():
+                if value is None:
+                    continue
+                child = self._filter_empty(value)
+                if child == {}:
+                    continue
+                filtered[key] = child
+            return filtered
         elif isinstance(data, list):
-            return [self._filter_empty(item) for item in data if item not in [None, "", [], {}]]
+            filtered = []
+            for item in data:
+                if item is None:
+                    continue
+                child = self._filter_empty(item)
+                if child == {}:
+                    continue
+                filtered.append(child)
+            return filtered
         else:
             return data
 
