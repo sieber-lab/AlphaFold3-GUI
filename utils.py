@@ -1,14 +1,6 @@
-import rdkit
-from rdkit import Chem
-from rdkit.Chem import AllChem
-import pandas as pd
-import numpy as np
-import json
 from rdkit import Chem
 from rdkit.Chem import AllChem
 import py3Dmol
-
-from seqs import *
 
 
 class JSONGenerator:
@@ -38,6 +30,7 @@ class JSONGenerator:
         self.version = version
     
     def generate_json(self):
+        bonded_atom_pairs = [pair for pair in (self.bonded_atom_pairs or []) if pair]
         json_content = {
             "name": self.name,
             "modelSeeds": self.model_seeds,
@@ -46,8 +39,8 @@ class JSONGenerator:
             "version": self.version,
         }
 
-        if self.bonded_atom_pairs:
-            json_content["bondedAtomPairs"] = self.bonded_atom_pairs
+        if bonded_atom_pairs:
+            json_content["bondedAtomPairs"] = bonded_atom_pairs
         if self.user_ccd:
             json_content["userCCD"] = self.user_ccd
 
@@ -130,8 +123,14 @@ class CcdConverter:
         return Chem.AddHs(mol)
 
     def generate_3d_coordinates(self, mol):
-        AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
-        AllChem.UFFOptimizeMolecule(mol)
+        embed_result = AllChem.EmbedMolecule(mol, AllChem.ETKDGv3())
+        if embed_result != 0:
+            raise ValueError("RDKit could not generate 3D coordinates for this SMILES string.")
+
+        optimize_result = AllChem.UFFOptimizeMolecule(mol)
+        if optimize_result == -1:
+            raise ValueError("RDKit could not optimize the ligand geometry.")
+
         AllChem.AssignStereochemistryFrom3D(mol)
 
         return mol
@@ -145,6 +144,17 @@ class CcdConverter:
         return labels
 
     def identify_leaving_group_by_bond(self, mol, atom1_idx, atom2_idx):
+        if mol is None:
+            raise ValueError("No molecule is loaded. Render a ligand first.")
+        if atom1_idx == atom2_idx:
+            raise ValueError("Please choose two different atom indices.")
+
+        num_atoms = mol.GetNumAtoms()
+        if atom1_idx < 0 or atom2_idx < 0 or atom1_idx >= num_atoms or atom2_idx >= num_atoms:
+            raise ValueError(f"Atom indices must be between 0 and {num_atoms - 1}.")
+        if mol.GetBondBetweenAtoms(atom1_idx, atom2_idx) is None:
+            raise ValueError("The selected atoms are not directly bonded.")
+
         # Break the bond and generate fragments
         rw_mol = Chem.RWMol(mol)
         rw_mol.RemoveBond(atom1_idx, atom2_idx)
@@ -165,6 +175,17 @@ class CcdConverter:
         return leaving_group_atoms, fragmented_mol
 
     def remove_atoms(self, mol, atom_indices):
+        if mol is None:
+            raise ValueError("No molecule is available for atom removal.")
+
+        num_atoms = mol.GetNumAtoms()
+        invalid_indices = [
+            idx for idx in atom_indices
+            if idx < 0 or idx >= num_atoms
+        ]
+        if invalid_indices:
+            raise ValueError(f"Invalid atom indices: {invalid_indices}")
+
         editable_mol = Chem.EditableMol(mol)
         for idx in sorted(atom_indices, reverse=True):  # Reverse sort to handle index shifts
             editable_mol.RemoveAtom(idx)
@@ -209,6 +230,9 @@ class CcdConverter:
         return self.visualize_molecule(mol, atom_labels)
 
     def second_step(self, atom1_idx, atom2_idx):
+        if self.mol is None:
+            raise ValueError("Render the ligand first before splitting a bond.")
+
         leaving_group_atoms, updated_mol = self.identify_leaving_group_by_bond(self.mol, atom1_idx, atom2_idx)
 
         if not leaving_group_atoms:
@@ -225,6 +249,8 @@ class CcdConverter:
         )
 
     def third_step(self, leaving_group_atoms):
+        if self.final_mol is None:
+            raise ValueError("Split a bond first before removing the leaving group.")
         final_mol = self.remove_atoms(self.final_mol, leaving_group_atoms)
         final_labels = self.generate_atom_labels(final_mol)
         self.final_mol = final_mol
@@ -232,6 +258,8 @@ class CcdConverter:
         return self.visualize_molecule(final_mol, final_labels)
 
     def fourth_step(self, compound_id):
+        if self.final_mol is None:
+            raise ValueError("Finalize the ligand structure before generating user CCD data.")
         cif_lines = self.create_mmcif_fields(compound_id, self.final_mol, self.generate_atom_labels(self.final_mol))
         return str("\n".join(cif_lines))
 
